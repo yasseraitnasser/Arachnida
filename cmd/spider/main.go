@@ -36,11 +36,6 @@ func parseInput() {
 func main() {
 	parseInput()
 
-	// fmt.Println("recursive:", recursive)
-	// fmt.Println("depth:", depth)
-	// fmt.Println("path:", path)
-	// fmt.Println("tail:", flag.Args())
-
 	url := flag.Arg(0)
 	resp, err := http.Get(url)
 	if err != nil {
