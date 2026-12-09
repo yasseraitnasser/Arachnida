@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/net/html"
@@ -76,7 +77,10 @@ func fetch() (*http.Response, error) {
 		log.Println("Error: Page Not Found")
 		return nil, errors.New("Error: Page Not Found")
 	}
-	if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
+
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html; charset=utf-8") {
+		// WARN: Content-Type is not explicitly UTF-8
+		// if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
 		resp.Body.Close()
 		log.Println("Error: Content-Type not compatible")
 		return nil, errors.New("Error: Content-Type not compatible")
@@ -85,21 +89,46 @@ func fetch() (*http.Response, error) {
 	return resp, nil
 }
 
-func extractImages(body io.Reader) {
-	z := html.NewTokenizer(body)
-
-	for {
-		tt := z.Next()
-		if tt == html.ErrorToken {
-			break
-		}
-		fmt.Println(tt)
+func resolveURL(val string, base *url.URL) (*url.URL, error) {
+	ref, err := url.Parse(val)
+	if err != nil {
+		log.Print(err)
+		return nil, err
 	}
 
-	// if _, err := io.Copy(os.Stdout, body); err != nil {
-	// 	log.Print(err)
-	// 	return
-	// }
+	return base.ResolveReference(ref), nil
+}
+
+func extractImages(body io.Reader, baseURL *url.URL) ([]string, error) {
+	doc, err := html.Parse(body)
+	if err != nil {
+		log.Print(err)
+		return nil, err
+	}
+
+	var imagesURLs []string
+
+	for node := range doc.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "img" {
+			continue
+		}
+
+		for _, attr := range node.Attr {
+			if attr.Key != "src" || attr.Val == "" {
+				continue
+			}
+
+			resolvedURL, err := resolveURL(attr.Val, baseURL)
+			if err != nil {
+				return nil, err
+			}
+
+			imagesURLs = append(imagesURLs, resolvedURL.String())
+			break
+		}
+	}
+
+	return imagesURLs, nil
 }
 
 func main() {
@@ -113,5 +142,12 @@ func main() {
 
 	body := io.LimitReader(resp.Body, 1024*1024*1024)
 
-	extractImages(body)
+	images, err := extractImages(body, resp.Request.URL)
+	if err != nil {
+		return
+	}
+
+	for _, image := range images {
+		fmt.Println(image)
+	}
 }
