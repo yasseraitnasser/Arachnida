@@ -60,6 +60,10 @@ func parseInput() {
 		log.Println("Error: Host is not specified")
 		os.Exit(2)
 	}
+
+	if !isRecursive {
+		depth = 1
+	}
 }
 
 func sendRequest(link string, client *http.Client) (*http.Response, error) {
@@ -137,7 +141,8 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 				if imageURL != "" {
 					resolvedURL, err := resolveURL(imageURL, baseURL)
 					if err != nil {
-						return nil, err
+						log.Println("Error: Bad URL")
+						continue
 					}
 					images = append(images, resolvedURL)
 				}
@@ -148,7 +153,8 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 				if anchorURL != "" {
 					resolvedURL, err := resolveURL(anchorURL, baseURL)
 					if err != nil {
-						return nil, err
+						log.Println("Error: Bad URL")
+						continue
 					}
 					crawl(client, resolvedURL, d-1)
 				}
@@ -159,11 +165,16 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 
 func downloadImages(client *http.Client, images []string) error {
 	for _, image := range images {
-		resp, err := client.Get(image)
+		req, err := http.NewRequest("GET", image, nil)
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		req.Header.Set("User-Agent", "MyEducationalScript me@example.com")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
 
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("Unexpected HTTP status: %s,", resp.Status)
@@ -198,8 +209,10 @@ func downloadImages(client *http.Client, images []string) error {
 		}
 		if closeErr != nil {
 			os.Remove(destination)
-			return copyErr
+			return closeErr
 		}
+
+		resp.Body.Close()
 	}
 
 	return nil
@@ -215,11 +228,12 @@ func crawl(client *http.Client, link string, d int) {
 		log.Print(err)
 		return
 	}
-	defer resp.Body.Close()
 
 	body := io.LimitReader(resp.Body, 1024*1024*1024)
 
-	images, err := extractResources(client, body, resp.Request.URL, d)
+	respRequestURL := resp.Request.URL
+	resp.Body.Close()
+	images, err := extractResources(client, body, respRequestURL, d)
 	if err != nil {
 		log.Print(err)
 		return
