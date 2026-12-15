@@ -16,19 +16,15 @@ import (
 	"golang.org/x/net/html"
 )
 
-type PageResources struct {
-	Images []url.URL
-	Links  []string
-}
-
 var (
-	recursive bool
-	depth     int
-	outDir    string
+	isRecursive bool
+	depth       int
+	outDir      string
+	inputURL    *url.URL
 )
 
 func parseInput() {
-	flag.BoolVar(&recursive, "r", false, "recursively downloads the images.")
+	flag.BoolVar(&isRecursive, "r", false, "recursively downloads the images.")
 	flag.IntVar(&depth, "l", 5, "the maximum depth level of the recursive download.")
 	flag.StringVar(&outDir, "p", "./data/", "the path where the downloaded files will be saved")
 
@@ -49,120 +45,137 @@ func parseInput() {
 		os.Exit(2)
 	}
 
-	u, err := url.Parse(flag.Arg(0))
+	var err error
+	inputURL, err = url.Parse(flag.Arg(0))
 	if err != nil {
 		log.Print(err)
 		os.Exit(2)
 	}
 
-	if u.Scheme != "https" && u.Scheme != "http" {
+	if inputURL.Scheme != "https" && inputURL.Scheme != "http" {
 		log.Println("Error: HTTP or HTTPS only")
 		os.Exit(2)
 	}
-	if u.Host == "" {
+	if inputURL.Host == "" {
 		log.Println("Error: Host is not specified")
 		os.Exit(2)
 	}
 }
 
-func sendRequest() (*http.Client, *http.Response, error) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
+func sendRequest(link string, client *http.Client) (*http.Response, error) {
+	req, err := http.NewRequest("GET", link, nil)
+	if err != nil {
+		return nil, err
 	}
-	req, err := http.NewRequest("GET", flag.Arg(0), nil)
 	req.Header.Set("User-Agent", "MyEducationalScript me@example.com")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%v", err)
-	}
-
-	if resp.StatusCode == 404 {
-		resp.Body.Close()
-		return nil, nil, fmt.Errorf("Error: Page Not Found")
-	}
-
-	// WARN: Content-Type is not explicitly UTF-8
-	// if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html; charset=utf-8") {
-		resp.Body.Close()
-		return nil, nil, fmt.Errorf("Error: Content-Type not compatible")
-	}
-
-	return client, resp, nil
-}
-
-func resolveURL(val string, base *url.URL) (*url.URL, error) {
-	ref, err := url.Parse(val)
-	if err != nil {
-		log.Print(err)
 		return nil, err
 	}
 
-	return base.ResolveReference(ref), nil
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("Error: Unexpected HTTP status")
+	}
+
+	if !strings.HasPrefix(resp.Header.Get("content-type"), "text/html") {
+		resp.Body.Close()
+		return nil, fmt.Errorf("Error: Content-Type not compatible")
+	}
+
+	return resp, nil
 }
 
-func extractResources(body io.Reader, baseURL *url.URL) (PageResources, error) {
-	var resources PageResources
+func imageTag(token html.Token) string {
+	for _, attr := range token.Attr {
+		if attr.Key == "src" && attr.Val != "" {
+			return attr.Val
+		}
+	}
 
-	doc, err := html.Parse(body)
+	return ""
+}
+
+func anchorTag(token html.Token) string {
+	for _, attr := range token.Attr {
+		if attr.Key == "href" && attr.Val != "" {
+			return attr.Val
+		}
+	}
+
+	return ""
+}
+
+func resolveURL(val string, base *url.URL) (string, error) {
+	ref, err := url.Parse(val)
 	if err != nil {
-		log.Print(err)
-		return resources, err
+		return "", err
 	}
 
-	for node := range doc.Descendants() {
-		if node.Type != html.ElementNode {
-			continue
-		}
-
-		for _, attr := range node.Attr {
-			if attr.Val == "" {
-				continue
-			}
-
-			switch {
-			case node.Data == "img" && attr.Key == "src":
-				resolvedURL, err := resolveURL(attr.Val, baseURL)
-				if err != nil {
-					return resources, err
-				}
-
-				resources.Images = append(resources.Images, *resolvedURL)
-
-			case node.Data == "a" && attr.Key == "href":
-				resolvedURL, err := resolveURL(attr.Val, baseURL)
-				if err != nil {
-					return resources, err
-				}
-
-				resources.Links = append(resources.Links, resolvedURL.String())
-			}
-		}
-	}
-
-	return resources, nil
+	return base.ResolveReference(ref).String(), nil
 }
 
-func downloadImages(client *http.Client, images []url.URL) error {
+func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d int) ([]string, error) {
+	tokenizer := html.NewTokenizer(body)
+
+	var images []string
+
+	for {
+		switch tokenizer.Next() {
+		case html.ErrorToken:
+			if tokenizer.Err() == io.EOF {
+				return images, nil
+			}
+			return nil, tokenizer.Err()
+
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+
+			if token.Data == "img" {
+				imageURL := imageTag(token)
+				if imageURL != "" {
+					resolvedURL, err := resolveURL(imageURL, baseURL)
+					if err != nil {
+						return nil, err
+					}
+					images = append(images, resolvedURL)
+				}
+			}
+
+			if token.Data == "a" {
+				anchorURL := anchorTag(token)
+				if anchorURL != "" {
+					resolvedURL, err := resolveURL(anchorURL, baseURL)
+					if err != nil {
+						return nil, err
+					}
+					crawl(client, resolvedURL, d-1)
+				}
+			}
+		}
+	}
+}
+
+func downloadImages(client *http.Client, images []string) error {
 	for _, image := range images {
-		resp, err := client.Get(image.String())
+		resp, err := client.Get(image)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("Unexpected HTTP status: %s", resp.Status)
+			return fmt.Errorf("Unexpected HTTP status: %s,", resp.Status)
 		}
 
 		if !strings.HasPrefix(resp.Header.Get("content-type"), "image/") {
-			return fmt.Errorf("response is not an image")
+			return fmt.Errorf("Response is not an image")
 		}
 
-		filename := path.Base(image.Path)
+		filename := path.Base(image)
 		if filename == "." || filename == "/" || filename == ".." {
-			return fmt.Errorf("invalid filename")
+			return fmt.Errorf("Invalid filename")
 		}
 
 		if err := os.MkdirAll(outDir, 0755); err != nil {
@@ -171,7 +184,7 @@ func downloadImages(client *http.Client, images []url.URL) error {
 
 		destination := filepath.Join(outDir, filename)
 
-		file, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_RDONLY|os.O_EXCL, 0644)
+		file, err := os.OpenFile(destination, os.O_CREATE|os.O_RDWR, 0644)
 		if err != nil {
 			return err
 		}
@@ -183,37 +196,48 @@ func downloadImages(client *http.Client, images []url.URL) error {
 			os.Remove(destination)
 			return copyErr
 		}
-
 		if closeErr != nil {
 			os.Remove(destination)
-			return closeErr
+			return copyErr
 		}
 	}
 
 	return nil
 }
 
-func main() {
-	parseInput()
+func crawl(client *http.Client, link string, d int) {
+	if d <= 0 {
+		return
+	}
 
-	client, resp, err := sendRequest()
+	resp, err := sendRequest(link, client)
 	if err != nil {
-		log.Println(err)
+		log.Print(err)
 		return
 	}
 	defer resp.Body.Close()
 
 	body := io.LimitReader(resp.Body, 1024*1024*1024)
 
-	resources, err := extractResources(body, resp.Request.URL)
+	images, err := extractResources(client, body, resp.Request.URL, d)
 	if err != nil {
-		log.Println(err)
+		log.Print(err)
 		return
 	}
 
-	err = downloadImages(client, resources.Images)
+	err = downloadImages(client, images)
 	if err != nil {
-		log.Println(err)
+		log.Print(err)
 		return
 	}
+}
+
+func main() {
+	parseInput()
+
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+	}
+
+	crawl(client, inputURL.String(), depth)
 }
