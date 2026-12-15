@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -9,11 +8,18 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/net/html"
 )
+
+type PageResources struct {
+	Images []url.URL
+	Links  []string
+}
 
 var (
 	recursive bool
@@ -59,7 +65,7 @@ func parseInput() {
 	}
 }
 
-func fetch() (*http.Response, error) {
+func sendRequest() (*http.Client, *http.Response, error) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
@@ -68,25 +74,22 @@ func fetch() (*http.Response, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		log.Print(err)
-		return nil, err
+		return nil, nil, fmt.Errorf("%v", err)
 	}
 
 	if resp.StatusCode == 404 {
 		resp.Body.Close()
-		log.Println("Error: Page Not Found")
-		return nil, errors.New("Error: Page Not Found")
+		return nil, nil, fmt.Errorf("Error: Page Not Found")
 	}
 
+	// WARN: Content-Type is not explicitly UTF-8
+	// if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html; charset=utf-8") {
-		// WARN: Content-Type is not explicitly UTF-8
-		// if resp.Header.Get("Content-Type") != "text/html; charset=utf-8" {
 		resp.Body.Close()
-		log.Println("Error: Content-Type not compatible")
-		return nil, errors.New("Error: Content-Type not compatible")
+		return nil, nil, fmt.Errorf("Error: Content-Type not compatible")
 	}
 
-	return resp, nil
+	return client, resp, nil
 }
 
 func resolveURL(val string, base *url.URL) (*url.URL, error) {
@@ -99,55 +102,118 @@ func resolveURL(val string, base *url.URL) (*url.URL, error) {
 	return base.ResolveReference(ref), nil
 }
 
-func extractImages(body io.Reader, baseURL *url.URL) ([]string, error) {
+func extractResources(body io.Reader, baseURL *url.URL) (PageResources, error) {
+	var resources PageResources
+
 	doc, err := html.Parse(body)
 	if err != nil {
 		log.Print(err)
-		return nil, err
+		return resources, err
 	}
 
-	var imagesURLs []string
-
 	for node := range doc.Descendants() {
-		if node.Type != html.ElementNode || node.Data != "img" {
+		if node.Type != html.ElementNode {
 			continue
 		}
 
 		for _, attr := range node.Attr {
-			if attr.Key != "src" || attr.Val == "" {
+			if attr.Val == "" {
 				continue
 			}
 
-			resolvedURL, err := resolveURL(attr.Val, baseURL)
-			if err != nil {
-				return nil, err
-			}
+			switch {
+			case node.Data == "img" && attr.Key == "src":
+				resolvedURL, err := resolveURL(attr.Val, baseURL)
+				if err != nil {
+					return resources, err
+				}
 
-			imagesURLs = append(imagesURLs, resolvedURL.String())
-			break
+				resources.Images = append(resources.Images, *resolvedURL)
+
+			case node.Data == "a" && attr.Key == "href":
+				resolvedURL, err := resolveURL(attr.Val, baseURL)
+				if err != nil {
+					return resources, err
+				}
+
+				resources.Links = append(resources.Links, resolvedURL.String())
+			}
 		}
 	}
 
-	return imagesURLs, nil
+	return resources, nil
+}
+
+func downloadImages(client *http.Client, images []url.URL) error {
+	for _, image := range images {
+		resp, err := client.Get(image.String())
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("Unexpected HTTP status: %s", resp.Status)
+		}
+
+		if !strings.HasPrefix(resp.Header.Get("content-type"), "image/") {
+			return fmt.Errorf("response is not an image")
+		}
+
+		filename := path.Base(image.Path)
+		if filename == "." || filename == "/" || filename == ".." {
+			return fmt.Errorf("invalid filename")
+		}
+
+		if err := os.MkdirAll(outDir, 0755); err != nil {
+			return err
+		}
+
+		destination := filepath.Join(outDir, filename)
+
+		file, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_RDONLY|os.O_EXCL, 0644)
+		if err != nil {
+			return err
+		}
+
+		_, copyErr := io.Copy(file, resp.Body)
+		closeErr := file.Close()
+
+		if copyErr != nil {
+			os.Remove(destination)
+			return copyErr
+		}
+
+		if closeErr != nil {
+			os.Remove(destination)
+			return closeErr
+		}
+	}
+
+	return nil
 }
 
 func main() {
 	parseInput()
 
-	resp, err := fetch()
+	client, resp, err := sendRequest()
 	if err != nil {
+		log.Println(err)
 		return
 	}
 	defer resp.Body.Close()
 
 	body := io.LimitReader(resp.Body, 1024*1024*1024)
 
-	images, err := extractImages(body, resp.Request.URL)
+	resources, err := extractResources(body, resp.Request.URL)
 	if err != nil {
+		log.Println(err)
 		return
 	}
 
-	for _, image := range images {
-		fmt.Println(image)
+	err = downloadImages(client, resources.Images)
+	if err != nil {
+		log.Println(err)
+		return
 	}
 }
