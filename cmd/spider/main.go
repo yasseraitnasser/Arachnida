@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ var (
 	outDir      string
 	inputURL    *url.URL
 )
+
+var imageExtensions = []string{".jpg", ".jpeg", ".png", ".gif", ".bmp"}
 
 func parseInput() {
 	flag.BoolVar(&isRecursive, "r", false, "recursively downloads the images.")
@@ -91,24 +94,24 @@ func sendRequest(link string, client *http.Client) (*http.Response, error) {
 	return resp, nil
 }
 
-func imageTag(token html.Token) string {
+func imageTag(token html.Token) (string, bool) {
 	for _, attr := range token.Attr {
 		if attr.Key == "src" && attr.Val != "" {
-			return attr.Val
+			return attr.Val, true
 		}
 	}
 
-	return ""
+	return "", false
 }
 
-func anchorTag(token html.Token) string {
+func anchorTag(token html.Token) (string, bool) {
 	for _, attr := range token.Attr {
 		if attr.Key == "href" && attr.Val != "" {
-			return attr.Val
+			return attr.Val, true
 		}
 	}
 
-	return ""
+	return "", false
 }
 
 func resolveURL(val string, base *url.URL) (string, error) {
@@ -137,8 +140,8 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 			token := tokenizer.Token()
 
 			if token.Data == "img" {
-				imageURL := imageTag(token)
-				if imageURL != "" {
+				imageURL, imageURLExists := imageTag(token)
+				if imageURLExists {
 					resolvedURL, err := resolveURL(imageURL, baseURL)
 					if err != nil {
 						log.Println("Error: Bad URL")
@@ -149,8 +152,8 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 			}
 
 			if token.Data == "a" {
-				anchorURL := anchorTag(token)
-				if anchorURL != "" {
+				anchorURL, anchorURLExsits := anchorTag(token)
+				if anchorURLExsits {
 					resolvedURL, err := resolveURL(anchorURL, baseURL)
 					if err != nil {
 						log.Println("Error: Bad URL")
@@ -163,59 +166,71 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 	}
 }
 
-func downloadImages(client *http.Client, images []string) error {
+func downloadImages(client *http.Client, images []string) {
 	for _, image := range images {
 		req, err := http.NewRequest("GET", image, nil)
 		if err != nil {
-			return err
+			log.Println(err)
+			continue
 		}
 		req.Header.Set("User-Agent", "MyEducationalScript me@example.com")
 
 		resp, err := client.Do(req)
 		if err != nil {
-			return err
+			log.Println(err)
+			continue
 		}
+		defer resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("Unexpected HTTP status: %s,", resp.Status)
+			log.Println("Unexpected HTTP status:", resp.Status)
+			continue
 		}
 
 		if !strings.HasPrefix(resp.Header.Get("content-type"), "image/") {
-			return fmt.Errorf("Response is not an image")
+			log.Println("Response is not an image")
+			continue
 		}
 
 		filename := path.Base(image)
 		if filename == "." || filename == "/" || filename == ".." {
-			return fmt.Errorf("Invalid filename")
+			log.Println("Invalid filename")
+			continue
+		}
+
+		ext := filepath.Ext(filename)
+		if !slices.Contains(imageExtensions, ext) {
+			log.Println("Invalid extension")
+			continue
 		}
 
 		if err := os.MkdirAll(outDir, 0755); err != nil {
-			return err
+			log.Println(err)
+			continue
 		}
 
 		destination := filepath.Join(outDir, filename)
 
 		file, err := os.OpenFile(destination, os.O_CREATE|os.O_RDWR, 0644)
 		if err != nil {
-			return err
+			log.Println(err)
+			continue
 		}
 
 		_, copyErr := io.Copy(file, resp.Body)
 		closeErr := file.Close()
 
 		if copyErr != nil {
+			log.Println(err)
 			os.Remove(destination)
-			return copyErr
+			continue
 		}
 		if closeErr != nil {
+			log.Println(err)
 			os.Remove(destination)
-			return closeErr
+			continue
 		}
-
-		resp.Body.Close()
 	}
-
-	return nil
 }
 
 func crawl(client *http.Client, link string, d int) {
@@ -228,22 +243,18 @@ func crawl(client *http.Client, link string, d int) {
 		log.Print(err)
 		return
 	}
+	defer resp.Body.Close()
 
 	body := io.LimitReader(resp.Body, 1024*1024*1024)
 
 	respRequestURL := resp.Request.URL
-	resp.Body.Close()
 	images, err := extractResources(client, body, respRequestURL, d)
 	if err != nil {
 		log.Print(err)
 		return
 	}
 
-	err = downloadImages(client, images)
-	if err != nil {
-		log.Print(err)
-		return
-	}
+	downloadImages(client, images)
 }
 
 func main() {
