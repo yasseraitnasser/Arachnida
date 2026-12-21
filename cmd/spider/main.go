@@ -44,7 +44,7 @@ func parseInput() {
 	}
 
 	if depth < 1 {
-		log.Println("Error: Depth should be >= 1")
+		log.Println("depth is less than 1")
 		os.Exit(2)
 	}
 
@@ -56,11 +56,11 @@ func parseInput() {
 	}
 
 	if inputURL.Scheme != "https" && inputURL.Scheme != "http" {
-		log.Println("Error: HTTP or HTTPS only")
+		log.Println("HTTP or HTTPS only")
 		os.Exit(2)
 	}
 	if inputURL.Host == "" {
-		log.Println("Error: Host is not specified")
+		log.Println("host is not specified")
 		os.Exit(2)
 	}
 
@@ -83,12 +83,12 @@ func sendRequest(link string, client *http.Client) (*http.Response, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("Error: Unexpected HTTP status")
+		return nil, fmt.Errorf("unexpected HTTP status %s from url %s", resp.Status, link)
 	}
 
 	if !strings.HasPrefix(resp.Header.Get("content-type"), "text/html") {
 		resp.Body.Close()
-		return nil, fmt.Errorf("Error: Content-Type not compatible")
+		return nil, fmt.Errorf("content-Type not compatible")
 	}
 
 	return resp, nil
@@ -139,7 +139,8 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 		case html.StartTagToken, html.SelfClosingTagToken:
 			token := tokenizer.Token()
 
-			if token.Data == "img" {
+			switch token.Data {
+			case "img":
 				imageURL, imageURLExists := imageTag(token)
 				if !imageURLExists {
 					continue
@@ -147,13 +148,12 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 
 				resolvedURL, err := resolveURL(imageURL, baseURL)
 				if err != nil {
-					log.Println("Error: Bad URL")
+					log.Println("bad URL", imageURL)
 					continue
 				}
 				images = append(images, resolvedURL)
-			}
 
-			if token.Data == "a" {
+			case "a":
 				anchorURL, anchorURLExsits := anchorTag(token)
 				if !anchorURLExsits {
 					continue
@@ -161,7 +161,7 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 
 				resolvedURL, err := resolveURL(anchorURL, baseURL)
 				if err != nil {
-					log.Println("Error: Bad URL")
+					log.Println("bad URL", anchorURL)
 					continue
 				}
 				crawl(client, resolvedURL, d-1)
@@ -171,6 +171,11 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 }
 
 func downloadImages(client *http.Client, images []string) {
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		log.Println(err)
+		return
+	}
+
 	for _, image := range images {
 		req, err := http.NewRequest("GET", image, nil)
 		if err != nil {
@@ -179,61 +184,60 @@ func downloadImages(client *http.Client, images []string) {
 		}
 		req.Header.Set("User-Agent", "MyEducationalScript me@example.com")
 
-		resp, err := client.Do(req)
-		if err != nil {
-			log.Println(err)
-			continue
-		}
-		defer resp.Body.Close()
+		func() {
+			resp, err := client.Do(req)
+			if err != nil {
+				log.Println(err)
+				return
+			}
+			defer resp.Body.Close()
 
-		if resp.StatusCode != http.StatusOK {
-			log.Println("Unexpected HTTP status:", resp.Status)
-			continue
-		}
+			body := io.LimitReader(resp.Body, 10*1024*1024)
 
-		if !strings.HasPrefix(resp.Header.Get("content-type"), "image/") {
-			log.Println("Response is not an image")
-			continue
-		}
+			if resp.StatusCode != http.StatusOK {
+				log.Println("Unexpected HTTP status:", resp.Status)
+				return
+			}
 
-		filename := path.Base(image)
-		if filename == "." || filename == "/" || filename == ".." {
-			log.Println("Invalid filename")
-			continue
-		}
+			if !strings.HasPrefix(resp.Header.Get("content-type"), "image/") {
+				log.Println("Response is not an image:", image)
+				return
+			}
 
-		ext := filepath.Ext(filename)
-		if !slices.Contains(imageExtensions, ext) {
-			log.Println("Invalid extension")
-			continue
-		}
+			filename := path.Base(image)
+			if filename == "." || filename == "/" || filename == ".." {
+				log.Println("Invalid filename:", filename)
+				return
+			}
 
-		if err := os.MkdirAll(outDir, 0755); err != nil {
-			log.Println(err)
-			continue
-		}
+			ext := filepath.Ext(filename)
+			if !slices.Contains(imageExtensions, ext) {
+				log.Println("Invalid extension:", ext)
+				return
+			}
 
-		destination := filepath.Join(outDir, filename)
+			destination := filepath.Join(outDir, filename)
 
-		file, err := os.OpenFile(destination, os.O_CREATE|os.O_RDWR, 0644)
-		if err != nil {
-			log.Println(err)
-			continue
-		}
+			file, err := os.OpenFile(destination, os.O_CREATE|os.O_RDWR, 0644)
+			if err != nil {
+				log.Println(err)
+				return
+			}
 
-		_, copyErr := io.Copy(file, resp.Body)
-		closeErr := file.Close()
+			_, copyErr := io.Copy(file, body)
+			closeErr := file.Close()
 
-		if copyErr != nil {
-			log.Println(err)
-			os.Remove(destination)
-			continue
-		}
-		if closeErr != nil {
-			log.Println(err)
-			os.Remove(destination)
-			continue
-		}
+			if copyErr != nil {
+				log.Println(err)
+				os.Remove(destination)
+				return
+			}
+			if closeErr != nil {
+				log.Println(err)
+				os.Remove(destination)
+				return
+			}
+		}()
 	}
 }
 
@@ -249,7 +253,7 @@ func crawl(client *http.Client, link string, d int) {
 	}
 	defer resp.Body.Close()
 
-	body := io.LimitReader(resp.Body, 1024*1024*1024)
+	body := io.LimitReader(resp.Body, 10*1024*1024)
 
 	respRequestURL := resp.Request.URL
 	images, err := extractResources(client, body, respRequestURL, d)
