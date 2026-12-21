@@ -141,26 +141,30 @@ func extractResources(client *http.Client, body io.Reader, baseURL *url.URL, d i
 
 			if token.Data == "img" {
 				imageURL, imageURLExists := imageTag(token)
-				if imageURLExists {
-					resolvedURL, err := resolveURL(imageURL, baseURL)
-					if err != nil {
-						log.Println("Error: Bad URL")
-						continue
-					}
-					images = append(images, resolvedURL)
+				if !imageURLExists {
+					continue
 				}
+
+				resolvedURL, err := resolveURL(imageURL, baseURL)
+				if err != nil {
+					log.Println("Error: Bad URL")
+					continue
+				}
+				images = append(images, resolvedURL)
 			}
 
 			if token.Data == "a" {
 				anchorURL, anchorURLExsits := anchorTag(token)
-				if anchorURLExsits {
-					resolvedURL, err := resolveURL(anchorURL, baseURL)
-					if err != nil {
-						log.Println("Error: Bad URL")
-						continue
-					}
-					crawl(client, resolvedURL, d-1)
+				if !anchorURLExsits {
+					continue
 				}
+
+				resolvedURL, err := resolveURL(anchorURL, baseURL)
+				if err != nil {
+					log.Println("Error: Bad URL")
+					continue
+				}
+				crawl(client, resolvedURL, d-1)
 			}
 		}
 	}
