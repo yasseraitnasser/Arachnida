@@ -21,8 +21,7 @@ type Metadata struct {
 }
 
 var png = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
-var jpgJFIF = []byte{0xff, 0xd8, 0xff, 0xe0}            // JPGJFIF
-var jpgEXIF = []byte{0xff, 0xd8, 0xff, 0xe1}            // JPGEXIF
+var jpg = []byte{0xff, 0xd8}                            // JPG
 var gif87a = []byte{0x47, 0x49, 0x46, 0x38, 0x37, 0x61} // GIF87a
 var gif89a = []byte{0x47, 0x49, 0x46, 0x38, 0x39, 0x61} // GIF89a
 var bmp = []byte{0x42, 0x4d}                            // "BM"
@@ -30,11 +29,8 @@ var pdf = []byte{0x25, 0x50, 0x44, 0x46}                // "%PDF"
 
 func getFormat(buffer []byte) (string, error) {
 	switch {
-	case bytes.HasPrefix(buffer, jpgEXIF):
-		return "jpgEXIF", nil
-
-	case bytes.HasPrefix(buffer, jpgJFIF):
-		return "jpgJFIF", nil
+	case bytes.HasPrefix(buffer, jpg):
+		return "jpg", nil
 
 	case bytes.HasPrefix(buffer, png):
 		return "png", nil
@@ -72,10 +68,6 @@ func identifyFormat(filename string) (string, error) {
 	return getFormat(buffer)
 }
 
-func determineModTime(fileStat os.FileInfo) (time.Time, error) {
-	return fileStat.ModTime(), nil
-}
-
 func determineSize(fileStat os.FileInfo) (int64, float64, error) {
 	sizeBytes := fileStat.Size()
 	sizeMB := float64(sizeBytes) / (1024 * 1024)
@@ -96,11 +88,7 @@ func main() {
 			return
 		}
 
-		modTime, err := determineModTime(fileStat)
-		if err != nil {
-			log.Println(err)
-			return
-		}
+		modTime := fileStat.ModTime()
 
 		sizeBytes, sizeMB, err := determineSize(fileStat)
 		if err != nil {
